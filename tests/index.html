@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MIPS Simulator — Module 1 Unit Tests</title>
+    <link rel="stylesheet" href="../css/styles.css">
+    <style>
+        .summary-bar {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 1rem;
+            flex-wrap: wrap;
+            margin-bottom: 1.5rem;
+            padding: 1rem 1.25rem;
+            border-radius: 8px;
+            border: 1px solid var(--border-color);
+            background-color: var(--bg-surface);
+        }
+
+        .summary-status {
+            font-weight: 700;
+            font-size: 1.05rem;
+        }
+
+        .summary-status.all-pass {
+            color: var(--pass);
+        }
+
+        .summary-status.has-fail {
+            color: var(--fail);
+        }
+
+        .suite-card {
+            margin-bottom: 1rem;
+        }
+
+        .test-list {
+            list-style: none;
+            margin: 0.75rem 0 0;
+            padding: 0;
+        }
+
+        .test-item {
+            display: flex;
+            flex-direction: column;
+            gap: 0.25rem;
+            padding: 0.5rem 0;
+            border-top: 1px solid var(--border-color);
+        }
+
+        .test-row {
+            display: flex;
+            align-items: center;
+            gap: 0.6rem;
+        }
+
+        .pill {
+            font-family: var(--font-mono);
+            font-size: 0.75rem;
+            font-weight: 700;
+            padding: 0.1rem 0.45rem;
+            border-radius: 4px;
+        }
+
+        .pill.pass {
+            color: #052e16;
+            background-color: var(--pass);
+        }
+
+        .pill.fail {
+            color: #fff;
+            background-color: var(--fail);
+        }
+
+        .error-detail {
+            margin: 0.15rem 0 0 3.2rem;
+            font-family: var(--font-mono);
+            font-size: 0.85rem;
+            color: #fca5a5;
+        }
+
+        .btn-secondary {
+            background-color: transparent;
+            color: var(--text-primary);
+            border: 1px solid var(--border-color);
+            border-radius: 6px;
+            padding: 0.45rem 0.9rem;
+            font-weight: 600;
+            cursor: pointer;
+            text-decoration: none;
+        }
+
+        .btn-secondary:hover {
+            border-color: var(--accent);
+        }
+    </style>
+</head>
+<body>
+    <main class="shell">
+        <header class="shell-header">
+            <span class="badge">Simulator Test Suite</span>
+            <h1>Unit &amp; End-to-End Tests</h1>
+            <p class="subtitle">
+                Verifies CPU hardware, Control Unit, Decoder, Assembler, Execution Engine, Datapath mapping, and edge cases.
+            </p>
+        </header>
+
+        <section class="summary-bar">
+            <span id="summary-text" class="summary-status">Running tests...</span>
+            <div class="actions">
+                <button id="rerun-btn" class="btn-secondary" type="button">Re-run Tests</button>
+                <a class="btn-secondary" href="../index.html">Back to Home</a>
+            </div>
+        </section>
+
+        <section id="results-container" aria-live="polite"></section>
+    </main>
+
+    <script type="module">
+        import { runAllTests } from './runAll.js';
+
+        const summaryText = document.getElementById('summary-text');
+        const resultsContainer = document.getElementById('results-container');
+        const rerunBtn = document.getElementById('rerun-btn');
+
+        async function renderTests() {
+            const summary = await runAllTests();
+
+            summaryText.textContent = `${summary.passed} / ${summary.total} tests passed (${summary.durationMs} ms)`;
+            summaryText.className = `summary-status ${summary.failed === 0 ? 'all-pass' : 'has-fail'}`;
+
+            resultsContainer.innerHTML = '';
+
+            for (const suite of summary.suites) {
+                const card = document.createElement('article');
+                card.className = 'card suite-card';
+
+                const heading = document.createElement('h2');
+                heading.textContent = suite.name;
+                card.appendChild(heading);
+
+                const list = document.createElement('ul');
+                list.className = 'test-list';
+
+                for (const test of suite.tests) {
+                    const item = document.createElement('li');
+                    item.className = 'test-item';
+
+                    const row = document.createElement('div');
+                    row.className = 'test-row';
+
+                    const badge = document.createElement('span');
+                    badge.className = `pill ${test.passed ? 'pass' : 'fail'}`;
+                    badge.textContent = test.passed ? 'PASS' : 'FAIL';
+
+                    const label = document.createElement('span');
+                    label.textContent = test.name;
+
+                    row.appendChild(badge);
+                    row.appendChild(label);
+                    item.appendChild(row);
+
+                    if (!test.passed && test.error) {
+                        const err = document.createElement('pre');
+                        err.className = 'error-detail';
+                        err.textContent = test.error;
+                        item.appendChild(err);
+                    }
+
+                    list.appendChild(item);
+                }
+
+                card.appendChild(list);
+                resultsContainer.appendChild(card);
+            }
+        }
+
+        rerunBtn.addEventListener('click', renderTests);
+        renderTests();
+    </script>
+</body>
+</html>

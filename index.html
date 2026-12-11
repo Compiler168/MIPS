@@ -1,0 +1,314 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>MIPS Simulator</title>
+    <link rel="icon" href="data:,">
+    <link rel="stylesheet" href="./css/styles.css">
+</head>
+<body class="app-body">
+    <!-- A) TOP BAR (56px) -->
+    <header class="topbar">
+        <div class="topbar-left">
+            <div class="brand">
+                <svg class="brand-logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+                    <rect x="6" y="6" width="12" height="12" rx="2"/>
+                    <path d="M9 1v5M15 1v5M9 18v5M15 18v5M1 9h5M1 15h5M18 9h5M18 15h5"/>
+                </svg>
+                <span class="brand-name">MIPS Simulator</span>
+            </div>
+
+            <nav id="menubar" class="menubar" aria-label="Main Menu">
+                <div class="menu-group">
+                    <button class="menu-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-file">File</button>
+                    <div id="menu-file" class="menu-dropdown" role="menu" hidden>
+                        <button class="menu-item" role="menuitem" type="button" data-action="new-program">New</button>
+                        <button class="menu-item" role="menuitem" type="button" data-action="save-program">Save</button>
+                        <button class="menu-item" role="menuitem" type="button" data-action="my-programs">My programs</button>
+                        <button class="menu-item" role="menuitem" type="button" data-action="export-log">Export log</button>
+                    </div>
+                </div>
+
+                <div class="menu-group">
+                    <button class="menu-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-examples">Examples</button>
+                    <div id="menu-examples" class="menu-dropdown" role="menu" hidden></div>
+                </div>
+
+                <div class="menu-group">
+                    <button class="menu-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-view">View</button>
+                    <div id="menu-view" class="menu-dropdown" role="menu" hidden>
+                        <button class="menu-item menu-check" role="menuitemradio" aria-checked="true" type="button" data-action="fmt-dec" data-view-check="fmt-dec">Decimal (Signed)</button>
+                        <button class="menu-item menu-check" role="menuitemradio" aria-checked="false" type="button" data-action="fmt-unsigned" data-view-check="fmt-unsigned">Unsigned</button>
+                        <button class="menu-item menu-check" role="menuitemradio" aria-checked="false" type="button" data-action="fmt-hex" data-view-check="fmt-hex">Hex</button>
+                        <button class="menu-item menu-check" role="menuitemradio" aria-checked="false" type="button" data-action="fmt-bin" data-view-check="fmt-bin">Binary</button>
+                        <div class="menu-divider" role="separator"></div>
+                        <button class="menu-item menu-check" role="menuitemcheckbox" aria-checked="true" type="button" data-action="toggle-animation" data-view-check="animation">Animation on/off</button>
+                        <button class="menu-item menu-check" role="menuitemcheckbox" aria-checked="false" type="button" data-action="toggle-history" data-view-check="history">History</button>
+                        <button class="menu-item" role="menuitem" type="button" data-action="number-converter">Number Converter</button>
+                    </div>
+                </div>
+
+                <div class="menu-group">
+                    <button class="menu-trigger" type="button" aria-haspopup="true" aria-expanded="false" aria-controls="menu-help">Help</button>
+                    <div id="menu-help" class="menu-dropdown" role="menu" hidden>
+                        <button class="menu-item" role="menuitem" type="button" data-action="quick-tour">Quick tour</button>
+                        <button class="menu-item" role="menuitem" type="button" data-action="instruction-guide">Instruction guide</button>
+                        <button class="menu-item" role="menuitem" type="button" data-action="keyboard-shortcuts">Shortcuts</button>
+                        <button class="menu-item" role="menuitem" type="button" data-action="about">About</button>
+                    </div>
+                </div>
+            </nav>
+        </div>
+
+        <div class="topbar-right">
+            <span id="header-cycle" class="cycle-chip mono">Cycle: 0</span>
+            <span id="header-status" class="status-badge status-ready">Ready</span>
+        </div>
+    </header>
+
+    <!-- B) CONTROL BAR -->
+    <section class="controlbar" aria-label="Execution Controls">
+        <div class="controlbar-buttons">
+            <button id="btn-assemble" class="btn" type="button" title="Assemble MIPS code into machine code" aria-label="Assemble">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                <span>Assemble</span>
+            </button>
+            <button id="btn-run" class="btn" type="button" title="Run program continuously (F5)" aria-label="Run">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                <span>Run</span>
+            </button>
+            <button id="btn-pause" class="btn" type="button" title="Pause execution (Esc)" aria-label="Pause" disabled>
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
+                <span>Pause</span>
+            </button>
+            <button id="btn-step" class="btn btn-primary" type="button" title="Execute one full instruction (F10)" aria-label="Step">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
+                <span>Step</span>
+            </button>
+            <button id="btn-step-stage" class="btn" type="button" title="Advance one logical stage (F11)" aria-label="Step Stage">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
+                <span>Step Stage</span>
+            </button>
+            <button id="btn-reset" class="btn" type="button" title="Reset PC, registers, and memory (Ctrl+R)" aria-label="Reset">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+                <span>Reset</span>
+            </button>
+        </div>
+
+        <div class="speed-group" title="Adjust animation and run speed">
+            <span class="speed-text">Slow</span>
+            <input id="speed-slider" type="range" min="80" max="1400" step="60" value="980" aria-label="Execution speed">
+            <span class="speed-text">Fast</span>
+        </div>
+    </section>
+
+    <div id="runtime-toast" class="runtime-toast" role="alert" hidden></div>
+
+    <!-- C) MAIN 3-COLUMN WORKSPACE -->
+    <main class="workspace">
+        <!-- LEFT: Program Card -->
+        <section id="program-card" class="card program-card" aria-label="Program">
+            <div class="card-header">
+                <h2>Program</h2>
+                <span class="card-hint">MIPS32</span>
+            </div>
+
+            <div class="editor-shell">
+                <div id="asm-gutter" class="editor-gutter" aria-hidden="true"></div>
+                <div class="editor-wrap">
+                    <pre id="asm-highlight" class="editor-highlight" aria-hidden="true"></pre>
+                    <textarea id="asm-textarea" class="editor-textarea" spellcheck="false" autocomplete="off" autocapitalize="off" aria-label="MIPS assembly editor"></textarea>
+                </div>
+            </div>
+
+            <div id="asm-error" class="editor-error" role="alert" hidden></div>
+        </section>
+
+        <!-- CENTER: Datapath Hero Card -->
+        <section id="datapath-card" class="card datapath-card" aria-label="Datapath">
+            <div class="card-header datapath-header">
+                <h2>Datapath</h2>
+                <span class="cycle-note">All 7 stages = ONE clock cycle.</span>
+                <div class="legend-inline">
+                    <span class="legend-dot dot-data"></span><span>Data</span>
+                    <span class="legend-dot dot-ctrl"></span><span>Control</span>
+                </div>
+            </div>
+
+            <div id="dp-stage-bar" class="dp-stage-bar" aria-label="Instruction execution stages"></div>
+
+            <div class="datapath-stage">
+                <div id="datapath-canvas" class="datapath-canvas"></div>
+
+                <div class="zoom-float" role="group" aria-label="Datapath zoom controls">
+                    <button id="zoom-in-btn" class="btn btn-icon" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+                    <button id="zoom-out-btn" class="btn btn-icon" type="button" title="Zoom out" aria-label="Zoom out">&minus;</button>
+                    <button id="zoom-fit-btn" class="btn btn-small" type="button" title="Fit datapath">Fit</button>
+                </div>
+
+                <div id="datapath-tooltip" class="datapath-tooltip" role="tooltip" hidden></div>
+
+                <div id="datapath-popover" class="datapath-popover" hidden>
+                    <div class="popover-head">
+                        <strong id="popover-title">Component</strong>
+                        <button id="popover-close" class="btn-close" type="button" aria-label="Close component note">&times;</button>
+                    </div>
+                    <p id="popover-text"></p>
+                </div>
+            </div>
+
+            <div class="what-happened" aria-live="polite">
+                <span class="wh-label">What happened</span>
+                <p id="what-happened-text" class="wh-text">Ready. Press Assemble, then Step or Run.</p>
+            </div>
+        </section>
+
+        <!-- RIGHT: One Card with 4 Tabs -->
+        <section id="inspector-card" class="card inspector-card" aria-label="CPU Inspector">
+            <div class="tab-bar tab-bar-4" role="tablist" aria-label="CPU Inspector Tabs">
+                <button class="tab-btn is-active" role="tab" aria-selected="true" data-right-tab="registers" type="button">Registers</button>
+                <button class="tab-btn" role="tab" aria-selected="false" data-right-tab="memory" type="button">Memory</button>
+                <button class="tab-btn" role="tab" aria-selected="false" data-right-tab="signals" type="button">Signals</button>
+                <button class="tab-btn" role="tab" aria-selected="false" data-right-tab="results" type="button">Results</button>
+            </div>
+
+            <!-- Registers Tab -->
+            <div id="tab-registers" class="tab-pane" role="tabpanel">
+                <label class="toggle-line">
+                    <input id="reg-show-all" type="checkbox">
+                    <span>Show all 32</span>
+                </label>
+                <div class="pane-scroll">
+                    <table class="mini-table">
+                        <thead>
+                            <tr><th>Name</th><th>Value</th></tr>
+                        </thead>
+                        <tbody id="reg-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Memory Tab -->
+            <div id="tab-memory" class="tab-pane" role="tabpanel" hidden>
+                <div class="seg-switch" role="group" aria-label="Memory Type">
+                    <button class="seg-btn is-active" data-mem-mode="imem" aria-pressed="true" type="button">Instructions</button>
+                    <button class="seg-btn" data-mem-mode="dmem" aria-pressed="false" type="button">Data</button>
+                </div>
+                <div class="jump-row">
+                    <input id="mem-jump-input" class="mono" type="text" placeholder="Jump addr (0x04 or 4)" aria-label="Jump to memory byte address">
+                    <button id="mem-jump-btn" class="btn btn-small" type="button">Go</button>
+                </div>
+                <div id="mem-jump-err" class="jump-err" hidden></div>
+                <div id="mem-scroll" class="pane-scroll">
+                    <table class="mini-table">
+                        <thead>
+                            <tr><th>Address</th><th>Value</th></tr>
+                        </thead>
+                        <tbody id="mem-tbody"></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Signals + ALU Tab -->
+            <div id="tab-signals" class="tab-pane" role="tabpanel" hidden>
+                <div class="pane-scroll">
+                    <div id="signals-list" class="signals-list"></div>
+                    <div class="alu-mini">
+                        <div class="alu-mini-title">ALU</div>
+                        <div class="alu-mini-row"><span>Op</span><span id="alu-op-val" class="mono">—</span></div>
+                        <div class="alu-mini-row"><span>Input A</span><span id="alu-a-val" class="mono">—</span></div>
+                        <div class="alu-mini-row"><span>Input B</span><span id="alu-b-val" class="mono">—</span></div>
+                        <div class="alu-mini-row"><span>Result</span><span id="alu-res-val" class="mono">—</span></div>
+                        <div class="alu-mini-row"><span>Zero</span><span id="alu-zero-val" class="mono">—</span></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Results Tab -->
+            <div id="tab-results" class="tab-pane" role="tabpanel" hidden>
+                <div id="results-summary" class="results-summary" hidden></div>
+                <div class="results-actions">
+                    <button id="results-copy-btn" class="btn btn-small" type="button" disabled>Copy results</button>
+                    <button id="results-export-txt" class="btn btn-small" type="button" disabled>.txt</button>
+                    <button id="results-export-csv" class="btn btn-small" type="button" disabled>.csv</button>
+                </div>
+                <div class="pane-scroll">
+                    <table class="mini-table">
+                        <thead>
+                            <tr><th>#</th><th>Instruction</th><th>Result</th></tr>
+                        </thead>
+                        <tbody id="results-tbody"></tbody>
+                    </table>
+                </div>
+                <div id="results-detail" class="results-detail" hidden></div>
+            </div>
+        </section>
+    </main>
+
+    <!-- E) HISTORY DRAWER (Hidden by default) -->
+    <section id="drawer-history" class="drawer" aria-label="Execution History" hidden>
+        <div class="drawer-head">
+            <span class="drawer-title">History</span>
+            <div class="drawer-actions">
+                <button id="history-export-txt" class="btn btn-small" type="button" disabled>Export .txt</button>
+                <button id="history-export-csv" class="btn btn-small" type="button" disabled>Export .csv</button>
+                <button id="history-clear-btn" class="btn btn-small" type="button" disabled>Clear</button>
+                <button id="history-close-btn" class="btn-close" type="button" aria-label="Close history">&times;</button>
+            </div>
+        </div>
+        <div class="drawer-scroll">
+            <table class="mini-table">
+                <thead>
+                    <tr><th>Cycle</th><th>PC</th><th>Instruction</th><th>ALU</th><th>Changes</th></tr>
+                </thead>
+                <tbody id="history-tbody"></tbody>
+            </table>
+        </div>
+    </section>
+
+    <!-- D) BOTTOM BAR (48px) -->
+    <footer class="explainbar" aria-live="polite">
+        <svg class="icon explain-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="12" y1="16" x2="12" y2="12"/>
+            <line x1="12" y1="8" x2="12.01" y2="8"/>
+        </svg>
+        <span id="explain-text" class="explain-text">Press Assemble, then Step.</span>
+    </footer>
+
+    <!-- COMPACT MODAL -->
+    <div id="app-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title" hidden>
+        <div class="modal-card">
+            <div class="modal-head">
+                <h2 id="modal-title">Info</h2>
+                <button id="modal-close-btn" class="btn-close" type="button" aria-label="Close dialog">&times;</button>
+            </div>
+            <div id="modal-body" class="modal-body"></div>
+        </div>
+    </div>
+
+    <!-- 5-STEP QUICK TOUR -->
+    <div id="tour-overlay" class="tour-overlay" hidden></div>
+    <div id="tour-card" class="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-title" hidden>
+        <span id="tour-step-label" class="tour-step">Step 1 of 5</span>
+        <h3 id="tour-title">1. Write MIPS code</h3>
+        <p id="tour-text"></p>
+        <div class="tour-actions">
+            <button id="tour-skip-btn" class="btn btn-small" type="button">Skip</button>
+            <button id="tour-next-btn" class="btn btn-small btn-primary" type="button">Next</button>
+        </div>
+    </div>
+
+    <script>
+        if (window.location.protocol === 'file:') {
+            var toast = document.getElementById('runtime-toast');
+            if (toast) {
+                toast.textContent = 'Run via http://localhost:8000/index.html (browsers block ES modules over file://).';
+                toast.hidden = false;
+            }
+        }
+    </script>
+    <script type="module" src="./src/ui/app.js"></script>
+</body>
+</html>
