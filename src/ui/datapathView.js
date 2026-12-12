@@ -1,12 +1,14 @@
-import { computeDatapathActivation } from './datapath/datapathData.js';
-import { DATAPATH_COMPONENTS, STAGE_NAMES, explainWhatHappened } from './explanations.js';
+import { computeDatapathActivation, getStagePhases } from './datapath/datapathData.js';
+import { DATAPATH_COMPONENTS, STAGE_NAMES, buildStageEducation } from './explanations.js';
 import { formatAddress, formatHex32, formatValue } from './numberFormat.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /**
  * Center Datapath Card:
  * - Top 7-stage progress bar ("All 7 stages = ONE clock cycle.")
- * - Interactive SVG datapath with active-wire glow, global-formatted live chips, zoom/fit
- * - Bottom "What happened" 2-line summary
+ * - Interactive SVG datapath with active-wire glow, animated data packets, global-formatted live chips
+ * - Bottom Educational Explanation Panel
  */
 export class DatapathView {
     #bus;
@@ -16,10 +18,18 @@ export class DatapathView {
     #popoverTitleEl;
     #popoverTextEl;
     #stageChips = [];
+    #learnStageEl;
+    #learnCompEl;
+    #learnStatusEl;
+    #learnWhatEl;
+    #learnWhyEl;
+    #learnInEl;
+    #learnOutEl;
     #whatHappenedEl;
 
     #svg;
     #viewport;
+    #packetsLayer;
     #wireEls = new Map();
     #componentEls = new Map();
     #chipEls = new Map();
@@ -33,24 +43,38 @@ export class DatapathView {
     #dragStart = { x: 0, y: 0 };
 
     #animateEnabled = true;
-    #delayMs = 450;
+    #stageMs = 5000;
     #numberFormat = 'dec';
     #isRunning = false;
     #animTimerId = null;
+    #subStepTimerId = null;
+    #packetRafId = null;
 
     #currentTrace = null;
     #currentStage = 6;
+    #currentPhase = 1;
     #stageLock = false;
+    #stageOnlyView = false;
+    #playbackLabel = 'Paused';
+    #reviewMode = false;
 
-    constructor(elements, bus, { initialAnimation = true, initialFormat = 'dec' } = {}) {
+    constructor(elements, bus, { initialAnimation = true, initialFormat = 'dec', stageMs = 5000 } = {}) {
         this.#bus = bus;
         this.#canvasEl = elements.canvasEl;
         this.#tooltipEl = elements.tooltipEl;
         this.#popoverEl = elements.popoverEl;
         this.#popoverTitleEl = elements.popoverTitleEl;
         this.#popoverTextEl = elements.popoverTextEl;
+        this.#learnStageEl = elements.learnStageEl || document.getElementById('learn-stage');
+        this.#learnCompEl = elements.learnCompEl || document.getElementById('learn-comp');
+        this.#learnStatusEl = elements.learnStatusEl || document.getElementById('learn-status');
+        this.#learnWhatEl = elements.learnWhatEl || document.getElementById('learn-what');
+        this.#learnWhyEl = elements.learnWhyEl || document.getElementById('learn-why');
+        this.#learnInEl = elements.learnInEl || document.getElementById('learn-in');
+        this.#learnOutEl = elements.learnOutEl || document.getElementById('learn-out');
         this.#whatHappenedEl = elements.whatHappenedEl;
         this.#animateEnabled = initialAnimation;
+        this.#stageMs = stageMs;
         this.#numberFormat = initialFormat;
 
         this.#buildStageBar(elements.stageBarEl);
@@ -63,22 +87,47 @@ export class DatapathView {
 
     setAnimationEnabled(enabled) {
         this.#animateEnabled = Boolean(enabled);
+        if (!this.#animateEnabled) {
+            this.#stopPackets();
+        }
         if (this.#currentTrace) {
             this.#stopAnim();
-            this.#renderTraceAtStage(this.#currentTrace, this.#currentStage);
+            this.#renderTraceAtStage(this.#currentTrace, this.#currentStage, {
+                currentStageOnly: this.#stageOnlyView,
+                phaseIndex: this.#currentPhase,
+                animateSubSteps: false,
+                playbackLabel: this.#playbackLabel,
+                reviewMode: this.#reviewMode
+            });
         }
     }
 
-    setDelayMs(delayMs) {
-        this.#delayMs = delayMs;
+    setStageMs(stageMs) {
+        this.#stageMs = Math.max(250, Number(stageMs) || 5000);
     }
 
     setNumberFormat(mode) {
         this.#numberFormat = mode;
         if (this.#currentTrace) {
-            this.#updateChipsAndSummary(this.#currentTrace);
+            this.#updateChipsAndSummary(
+                this.#currentTrace,
+                this.#currentStage,
+                this.#stageOnlyView,
+                this.#currentPhase,
+                this.#playbackLabel,
+                this.#reviewMode
+            );
         } else {
             this.#setChip('chip-pc', formatAddress(0, mode, { compact: true }), formatAddress(0, mode));
+        }
+    }
+
+    pauseVisualAnimations() {
+        this.#stopAnim();
+        this.#stopPackets();
+        if (this.#learnStatusEl && this.#currentTrace) {
+            this.#learnStatusEl.textContent = this.#reviewMode ? 'Reviewing (Paused)' : 'Paused';
+            this.#learnStatusEl.className = `learn-state${this.#reviewMode ? ' is-review' : ''}`;
         }
     }
 
@@ -86,15 +135,31 @@ export class DatapathView {
         return this.#stageLock && this.#currentTrace !== null && this.#currentStage < 6;
     }
 
-    /**
-     * Advances to the next stage when stepping stage-by-stage; returns true if handled.
-     */
+    finishPendingStages() {
+        if (!this.#stageLock || !this.#currentTrace) {
+            return false;
+        }
+        this.#stopAnim();
+        this.#stageLock = false;
+        this.#renderTraceAtStage(this.#currentTrace, 6, {
+            currentStageOnly: false,
+            phaseIndex: 1,
+            animateSubSteps: false,
+            playbackLabel: 'Completed'
+        });
+        return true;
+    }
+
     advanceStageIfPending() {
         if (!this.#stageLock || !this.#currentTrace || this.#currentStage >= 6) {
             return false;
         }
         const next = this.#currentStage + 1;
-        this.#renderTraceAtStage(this.#currentTrace, next);
+        this.#renderTraceAtStage(this.#currentTrace, next, {
+            currentStageOnly: true,
+            animateSubSteps: true,
+            playbackLabel: 'Paused'
+        });
         if (next >= 6) {
             this.#stageLock = false;
         }
@@ -105,7 +170,50 @@ export class DatapathView {
         this.#stopAnim();
         this.#currentTrace = trace;
         this.#stageLock = true;
-        this.#renderTraceAtStage(trace, 0);
+        this.#renderTraceAtStage(trace, 0, {
+            currentStageOnly: true,
+            animateSubSteps: true,
+            playbackLabel: 'Paused'
+        });
+    }
+
+    /**
+     * Renders an explicit (trace, stageIndex) view for Learning Mode or non-corrupting Review Mode.
+     */
+    renderStageView(trace, stageIndex, {
+        animateSubSteps = true,
+        playbackLabel = 'Paused',
+        reviewMode = false,
+        lockStages = true
+    } = {}) {
+        this.#stopAnim();
+        this.#currentTrace = trace;
+        this.#stageLock = lockStages && stageIndex < 6;
+        this.#renderTraceAtStage(trace, stageIndex, {
+            currentStageOnly: true,
+            animateSubSteps,
+            playbackLabel,
+            reviewMode
+        });
+    }
+
+    /**
+     * Renders completed full-instruction summary view (used by Run / Step end state).
+     */
+    renderCompletedView(trace, { animateQuick = false } = {}) {
+        this.#stopAnim();
+        this.#stageLock = false;
+        this.#currentTrace = trace;
+        if (animateQuick && this.#animateEnabled && (!this.#isRunning || this.#stageMs >= 1500)) {
+            this.#playTrace(trace);
+        } else {
+            this.#renderTraceAtStage(trace, 6, {
+                currentStageOnly: false,
+                phaseIndex: 1,
+                animateSubSteps: false,
+                playbackLabel: this.#isRunning ? 'Running' : 'Completed'
+            });
+        }
     }
 
     #buildStageBar(container) {
@@ -299,6 +407,11 @@ export class DatapathView {
         <text id="chip-reg2" x="56" y="16">R2: 0</text>
       </g>
 
+      <g id="grp-chip-imm" class="val-chip" transform="translate(386, 502)"><title></title>
+        <rect width="108" height="24" rx="6"/>
+        <text id="chip-imm" x="54" y="16">Imm: —</text>
+      </g>
+
       <g id="grp-chip-alu" class="val-chip" transform="translate(758, 285)"><title></title>
         <rect width="112" height="24" rx="6"/>
         <text id="chip-alu" x="56" y="16">ALU: 0</text>
@@ -314,6 +427,9 @@ export class DatapathView {
         <text id="chip-wb" x="78" y="16">WB: —</text>
       </g>
     </g>
+
+    <!-- ==================== ANIMATED DATA PACKETS ==================== -->
+    <g id="dp-packets-layer" pointer-events="none"></g>
   </g>
 </svg>`;
     }
@@ -321,6 +437,7 @@ export class DatapathView {
     #indexSvgElements() {
         this.#svg = this.#canvasEl.querySelector('.datapath-svg');
         this.#viewport = this.#svg.getElementById('dp-viewport');
+        this.#packetsLayer = this.#svg.getElementById('dp-packets-layer');
 
         for (const path of this.#svg.querySelectorAll('.wire')) {
             this.#wireEls.set(path.id, path);
@@ -328,7 +445,7 @@ export class DatapathView {
         for (const node of this.#svg.querySelectorAll('[data-component]')) {
             this.#componentEls.set(node.dataset.component, node);
         }
-        for (const id of ['chip-pc', 'chip-instr', 'chip-reg1', 'chip-reg2', 'chip-alu', 'chip-mem', 'chip-wb']) {
+        for (const id of ['chip-pc', 'chip-instr', 'chip-reg1', 'chip-reg2', 'chip-imm', 'chip-alu', 'chip-mem', 'chip-wb']) {
             this.#chipEls.set(id, this.#svg.getElementById(id));
             this.#chipGroupEls.set(id, this.#svg.getElementById(`grp-${id}`));
         }
@@ -394,6 +511,7 @@ export class DatapathView {
         this.#bus.on('program:loaded', ({ snapshot }) => {
             this.#stopAnim();
             this.#stageLock = false;
+            this.#stageOnlyView = false;
             this.#currentTrace = null;
             this.#hidePopover();
             this.#renderIdle(snapshot.pc.value);
@@ -402,6 +520,7 @@ export class DatapathView {
         this.#bus.on('cpu:reset', ({ snapshot }) => {
             this.#stopAnim();
             this.#stageLock = false;
+            this.#stageOnlyView = false;
             this.#currentTrace = null;
             this.#hidePopover();
             this.#renderIdle(snapshot.pc.value);
@@ -411,7 +530,8 @@ export class DatapathView {
             this.#isRunning = status === 'Running';
         });
 
-        this.#bus.on('cpu:step', ({ trace, stageByStage }) => {
+        this.#bus.on('cpu:step', ({ trace, stageByStage, manualControl }) => {
+            if (manualControl) return;
             if (stageByStage) {
                 this.beginStageByStage(trace);
             } else {
@@ -441,48 +561,66 @@ export class DatapathView {
     }
 
     #renderIdle(pcVal = 0) {
+        this.#currentStage = 6;
+        this.#currentPhase = 1;
+        this.#stageOnlyView = false;
+        this.#playbackLabel = 'Paused';
+        this.#reviewMode = false;
+        this.#stopPackets();
         for (const el of this.#wireEls.values()) {
             el.classList.remove('is-active', 'animate-flow');
             this.#updateMarker(el, false);
         }
         for (const el of this.#componentEls.values()) {
-            el.classList.remove('is-active');
+            el.classList.remove('is-active', 'is-dimmed');
         }
         for (const port of this.#muxPortEls.values()) {
             port.classList.remove('is-selected-port');
         }
 
         for (let i = 0; i < this.#stageChips.length; i++) {
-            this.#stageChips[i].className = 'dp-stage-pill state-idle';
+            const chip = this.#stageChips[i];
+            chip.className = 'dp-stage-pill state-idle';
+            const numEl = chip.querySelector('.dp-stage-num');
+            if (numEl) numEl.textContent = String(i + 1);
+            chip.title = STAGE_NAMES[i];
         }
 
         const pcTxt = formatAddress(pcVal, this.#numberFormat, { compact: true });
         this.#setChip('chip-pc', pcTxt, formatAddress(pcVal, this.#numberFormat));
         this.#setChip('chip-instr', '—');
-        this.#setChip('chip-reg1', 'R1: 0');
-        this.#setChip('chip-reg2', 'R2: 0');
-        this.#setChip('chip-alu', 'ALU: 0');
+        this.#setChip('chip-reg1', 'R1: —');
+        this.#setChip('chip-reg2', 'R2: —');
+        this.#setChip('chip-imm', 'Imm: —');
+        this.#setChip('chip-alu', 'ALU: —');
         this.#setChip('chip-mem', 'Mem: —');
         this.#setChip('chip-wb', 'WB: —');
-        this.#whatHappenedEl.textContent = explainWhatHappened(null, this.#numberFormat);
+        this.#renderEducation(null, 0, 1, 'Ready', false);
     }
 
     #playTrace(trace) {
         this.#stopAnim();
         this.#currentTrace = trace;
 
-        if (!this.#animateEnabled || (this.#isRunning && this.#delayMs < 180)) {
-            this.#renderTraceAtStage(trace, 6);
+        if (!this.#animateEnabled || (this.#isRunning && this.#stageMs < 1500)) {
+            this.#renderTraceAtStage(trace, 6, {
+                currentStageOnly: false,
+                phaseIndex: 1,
+                animateSubSteps: false,
+                playbackLabel: this.#isRunning ? 'Running' : 'Completed'
+            });
             return;
         }
 
-        const stageDelay = this.#isRunning
-            ? Math.max(18, Math.floor((this.#delayMs * 0.8) / 7))
-            : Math.max(60, Math.round(this.#delayMs * 0.25));
-
+        const stageDelay = Math.max(90, Math.min(260, Math.round(this.#stageMs * 0.14)));
         let stage = 0;
         const tick = () => {
-            this.#renderTraceAtStage(trace, stage);
+            this.#renderTraceAtStage(trace, stage, {
+                currentStageOnly: stage < 6,
+                phaseIndex: stage < 6 ? null : 1,
+                animateSubSteps: false,
+                playbackLabel: 'Stepping'
+            });
             if (stage < 6) {
                 stage += 1;
                 this.#animTimerId = window.setTimeout(tick, stageDelay);
@@ -493,19 +631,54 @@ export class DatapathView {
         tick();
     }
 
-    #renderTraceAtStage(trace, maxStage) {
+    #renderTraceAtStage(trace, maxStage, {
+        currentStageOnly = this.#stageLock,
+        phaseIndex = null,
+        animateSubSteps = false,
+        playbackLabel = 'Paused',
+        reviewMode = false
+    } = {}) {
         this.#currentStage = maxStage;
-        const { activeComponents, activeWires, stageStates } = computeDatapathActivation(trace, maxStage, {
-            currentStageOnly: this.#stageLock
-        });
+        this.#stageOnlyView = Boolean(currentStageOnly);
+        this.#playbackLabel = playbackLabel;
+        this.#reviewMode = Boolean(reviewMode);
 
-        // Update 7-stage bar directly above datapath
+        const fmt = (v) => formatValue(v, this.#numberFormat, { compact: true });
+        const fmtAddr = (a) => formatAddress(a, this.#numberFormat, { compact: true });
+        const phases = currentStageOnly ? getStagePhases(trace, maxStage, fmt, fmtAddr) : [];
+
+        if (currentStageOnly && phases.length > 1 && phaseIndex === null && animateSubSteps && this.#animateEnabled) {
+            this.#applyVisualFrame(trace, maxStage, true, phases[0], playbackLabel, reviewMode);
+            const splitMs = Math.max(350, Math.min(2000, Math.round(this.#stageMs * 0.42)));
+            this.#subStepTimerId = window.setTimeout(() => {
+                this.#subStepTimerId = null;
+                this.#applyVisualFrame(trace, maxStage, true, phases[1], playbackLabel, reviewMode);
+            }, splitMs);
+            return;
+        }
+
+        const resolvedPhase = currentStageOnly && phases.length > 0
+            ? phases[Math.min(phaseIndex ?? phases.length - 1, phases.length - 1)]
+            : null;
+        this.#applyVisualFrame(trace, maxStage, currentStageOnly, resolvedPhase, playbackLabel, reviewMode);
+    }
+
+    #applyVisualFrame(trace, maxStage, currentStageOnly, phaseData, playbackLabel, reviewMode) {
+        const activePhaseIdx = phaseData ? phaseData.phase : 1;
+        this.#currentPhase = activePhaseIdx;
+
+        const base = computeDatapathActivation(trace, maxStage, { currentStageOnly });
+        const activeComponents = phaseData ? new Set(phaseData.components) : base.activeComponents;
+        const activeWires = phaseData ? new Set(phaseData.wires) : base.activeWires;
+        const stageStates = base.stageStates;
+
         for (let i = 0; i < this.#stageChips.length; i++) {
             const state = stageStates[i] || 'idle';
+            const isCurrentSkipped = i === maxStage && state === 'skipped';
             const chip = this.#stageChips[i];
-            chip.className = `dp-stage-pill state-${state}`;
+            chip.className = `dp-stage-pill state-${state}${isCurrentSkipped ? ' is-current-skipped' : ''}`;
             const numEl = chip.querySelector('.dp-stage-num');
-            numEl.textContent = state === 'completed' ? '✓' : String(i + 1);
+            numEl.textContent = state === 'completed' ? '✓' : state === 'skipped' ? 'Skip' : String(i + 1);
             chip.title = state === 'skipped' ? `${STAGE_NAMES[i]} skipped for this instruction` : STAGE_NAMES[i];
         }
 
@@ -516,10 +689,16 @@ export class DatapathView {
             this.#updateMarker(el, active);
         }
         for (const [id, el] of this.#componentEls) {
-            el.classList.toggle('is-active', activeComponents.has(id));
+            const active = activeComponents.has(id);
+            el.classList.toggle('is-active', active);
+            el.classList.toggle('is-dimmed', !active);
         }
 
-        this.#updateChipsAndSummary(trace);
+        if (maxStage === 5 && trace.writeBack.enabled) {
+            this.#bus.emit('ui:highlight-register', { index: trace.writeBack.register });
+        }
+
+        this.#updateChipsAndSummary(trace, maxStage, currentStageOnly, activePhaseIdx, playbackLabel, reviewMode);
 
         for (const port of this.#muxPortEls.values()) {
             port.classList.remove('is-selected-port');
@@ -528,7 +707,7 @@ export class DatapathView {
         if (maxStage >= 2 && sig.RegWrite === 1 && (sig.RegDst === 0 || sig.RegDst === 1)) {
             this.#muxPortEls.get(`mux-regdst-${sig.RegDst}`)?.classList.add('is-selected-port');
         }
-        if (maxStage >= 3 && (sig.ALUSrc === 0 || sig.ALUSrc === 1)) {
+        if (maxStage >= 3 && !trace.jump?.isJump && trace.decoded.mnemonic !== 'NOP' && (sig.ALUSrc === 0 || sig.ALUSrc === 1)) {
             this.#muxPortEls.get(`mux-alusrc-${sig.ALUSrc}`)?.classList.add('is-selected-port');
         }
         if (maxStage >= 5 && sig.RegWrite === 1 && (sig.MemtoReg === 0 || sig.MemtoReg === 1)) {
@@ -537,37 +716,235 @@ export class DatapathView {
         if (maxStage >= 6 && !trace.jump?.isJump) {
             this.#muxPortEls.get(`mux-pcsrc-${trace.branch.pcSrc}`)?.classList.add('is-selected-port');
         }
+
+        if (phaseData?.packets?.length && this.#animateEnabled) {
+            const duration = Math.max(420, Math.min(1600, Math.round(this.#stageMs * 0.36)));
+            this.#animateDataPackets(phaseData.packets, duration);
+        } else {
+            this.#stopPackets();
+        }
     }
 
-    #updateChipsAndSummary(trace) {
+    #updateChipsAndSummary(trace, maxStage = 6, stageOnly = false, phaseIdx = 1, playbackLabel = 'Paused', reviewMode = false) {
         const fmt = (v) => formatValue(v, this.#numberFormat, { compact: true });
         const fmtFull = (v) => formatValue(v, this.#numberFormat, { compact: false });
+        const fmtAddr = (a) => formatAddress(a, this.#numberFormat, { compact: true });
+        const fmtAddrFull = (a) => formatAddress(a, this.#numberFormat);
 
-        this.#setChip('chip-pc', formatAddress(trace.pc, this.#numberFormat, { compact: true }), formatAddress(trace.pc, this.#numberFormat));
-        this.#setChip('chip-instr', formatHex32(trace.instruction.machineCode), `${trace.instruction.hex} (${trace.decoded.mnemonic})`);
-        this.#setChip('chip-reg1', `${trace.registerRead.rsName}: ${fmt(trace.registerRead.rsValue)}`, `${trace.registerRead.rsName}: ${fmtFull(trace.registerRead.rsValue)}`);
-        this.#setChip('chip-reg2', `${trace.registerRead.rtName}: ${fmt(trace.registerRead.rtValue)}`, `${trace.registerRead.rtName}: ${fmtFull(trace.registerRead.rtValue)}`);
-        this.#setChip('chip-alu', `ALU: ${fmt(trace.alu.result)}`, `ALU (${trace.alu.operation}): ${fmtFull(trace.alu.result)}`);
+        const sig = trace.controlSignals;
+        const isJump = Boolean(trace.jump?.isJump || sig.Jump === 1);
+        const isNop = trace.decoded.mnemonic === 'NOP';
+        const noOperands = isJump || isNop;
+        const usesRtOperand = !noOperands && (sig.ALUSrc === 0 || sig.MemWrite === 1);
+        const usesImm = !noOperands && (sig.ALUSrc === 1 || sig.Branch === 1);
+        const usesMemory = sig.MemRead === 1 || sig.MemWrite === 1;
+        const writesReg = sig.RegWrite === 1;
+
+        const pcValue = maxStage >= 6 ? trace.nextPc : trace.pc;
+        this.#setChip(
+            'chip-pc',
+            fmtAddr(pcValue),
+            maxStage >= 6
+                ? `PC updated: ${fmtAddrFull(trace.pc)} → ${fmtAddrFull(trace.nextPc)}`
+                : `Current PC: ${fmtAddrFull(trace.pc)}`,
+            {
+                active: maxStage === 0 || maxStage === 6,
+                dimmed: stageOnly && maxStage !== 0 && maxStage !== 6
+            }
+        );
+
+        const instrFetched = maxStage > 0 || phaseIdx >= 1 || !stageOnly;
+        this.#setChip(
+            'chip-instr',
+            instrFetched ? formatHex32(trace.instruction.machineCode) : '—',
+            instrFetched ? `${trace.instruction.hex} (${trace.decoded.mnemonic})` : 'Fetching instruction...',
+            {
+                active: (maxStage === 0 && phaseIdx >= 1) || maxStage === 1,
+                dimmed: !instrFetched || (stageOnly && maxStage > 1)
+            }
+        );
+
+        const hasReg1 = !noOperands && maxStage >= 2;
+        this.#setChip(
+            'chip-reg1',
+            hasReg1 ? `${trace.registerRead.rsName}: ${fmt(trace.registerRead.rsValue)}` : 'R1: —',
+            hasReg1 ? `${trace.registerRead.rsName}: ${fmtFull(trace.registerRead.rsValue)}` : 'Not active yet',
+            {
+                active: hasReg1 && (maxStage === 2 || maxStage === 3),
+                dimmed: !hasReg1 || (stageOnly && maxStage > 3)
+            }
+        );
+
+        const hasReg2 = usesRtOperand && (maxStage > 2 || (maxStage === 2 && phaseIdx >= 1) || !stageOnly);
+        this.#setChip(
+            'chip-reg2',
+            hasReg2 ? `${trace.registerRead.rtName}: ${fmt(trace.registerRead.rtValue)}` : 'R2: —',
+            hasReg2 ? `${trace.registerRead.rtName}: ${fmtFull(trace.registerRead.rtValue)}` : 'rt read pending / unused',
+            {
+                active: hasReg2 && (maxStage === 2 || (maxStage === 3 && sig.ALUSrc === 0) || (maxStage === 4 && sig.MemWrite === 1)),
+                dimmed: !hasReg2 || (stageOnly && maxStage > 3 && !(maxStage === 4 && sig.MemWrite === 1))
+            }
+        );
+
+        const hasImm = usesImm && (maxStage > 2 || (maxStage === 2 && phaseIdx >= 1) || !stageOnly);
+        this.#setChip(
+            'chip-imm',
+            hasImm ? `Imm: ${fmt(trace.signExtendedImmediate)}` : 'Imm: —',
+            hasImm ? `Sign-extended immediate: ${fmtFull(trace.signExtendedImmediate)}` : 'Sign Extend pending / unused',
+            {
+                active: hasImm && (maxStage === 2 || (maxStage === 3 && sig.ALUSrc === 1) || (maxStage === 6 && sig.Branch === 1)),
+                dimmed: !hasImm || (stageOnly && maxStage > 3 && !(maxStage === 6 && sig.Branch === 1))
+            }
+        );
+
+        const hasAlu = !noOperands && maxStage >= 3;
+        const aluText = !hasAlu
+            ? 'ALU: —'
+            : stageOnly && maxStage === 3 && phaseIdx === 0
+                ? `${fmt(trace.alu.inputA)} ${trace.alu.operation} ${fmt(trace.alu.inputB)}`
+                : `ALU: ${fmt(trace.alu.result)}`;
+        this.#setChip(
+            'chip-alu',
+            aluText,
+            hasAlu ? `ALU (${trace.alu.operation}): ${fmtFull(trace.alu.inputA)} & ${fmtFull(trace.alu.inputB)} = ${fmtFull(trace.alu.result)}` : 'ALU pending / unused',
+            {
+                active: hasAlu && maxStage === 3,
+                dimmed: !hasAlu || (stageOnly && maxStage > 3)
+            }
+        );
+
+        const hasMem = usesMemory && maxStage >= 4;
         this.#setChip(
             'chip-mem',
-            trace.memory.read
-                ? `Mem: ${fmt(trace.memory.readValue)}`
-                : trace.memory.write
-                    ? `Mem←${fmt(trace.memory.writeValue)}`
-                    : 'Mem: —',
-            trace.memory.read
-                ? `Read: ${fmtFull(trace.memory.readValue)}`
-                : trace.memory.write
-                    ? `Write: ${fmtFull(trace.memory.writeValue)}`
-                    : 'Data Memory unused'
-        );
-        this.#setChip(
-            'chip-wb',
-            trace.writeBack.enabled ? `WB: ${trace.writeBack.registerName}=${fmt(trace.writeBack.value)}` : 'WB: off',
-            trace.writeBack.enabled ? `Write-Back: ${trace.writeBack.registerName} = ${fmtFull(trace.writeBack.value)}` : 'Write-Back disabled'
+            !hasMem
+                ? 'Mem: —'
+                : trace.memory.read
+                    ? `Mem: ${fmt(trace.memory.readValue)}`
+                    : `Mem←${fmt(trace.memory.writeValue)}`,
+            !hasMem
+                ? (usesMemory ? 'Memory access pending' : 'Data Memory skipped')
+                : trace.memory.read
+                    ? `Read: ${fmtFull(trace.memory.readValue)}`
+                    : `Write: ${fmtFull(trace.memory.writeValue)}`,
+            {
+                active: hasMem && maxStage === 4,
+                dimmed: !hasMem || (stageOnly && maxStage > 4)
+            }
         );
 
-        this.#whatHappenedEl.textContent = explainWhatHappened(trace, this.#numberFormat);
+        const hasWb = writesReg && maxStage >= 5;
+        this.#setChip(
+            'chip-wb',
+            !writesReg
+                ? 'WB: off'
+                : hasWb
+                    ? `WB: ${trace.writeBack.registerName}=${fmt(trace.writeBack.value)}`
+                    : 'WB: —',
+            !writesReg
+                ? 'Write-Back skipped (RegWrite=0)'
+                : hasWb
+                    ? `Write-Back: ${trace.writeBack.registerName} = ${fmtFull(trace.writeBack.value)}`
+                    : 'Write-Back pending',
+            {
+                active: hasWb && maxStage === 5,
+                dimmed: !hasWb || (stageOnly && maxStage > 5)
+            }
+        );
+
+        this.#renderEducation(trace, maxStage, phaseIdx, playbackLabel, reviewMode);
+    }
+
+    #renderEducation(trace, maxStage, phaseIdx, playbackLabel, reviewMode) {
+        const edu = buildStageEducation(trace, maxStage, phaseIdx, this.#numberFormat);
+        if (this.#learnStageEl) {
+            this.#learnStageEl.textContent = edu.stageTitle;
+            this.#learnStageEl.classList.toggle('is-skipped', Boolean(edu.skipped));
+        }
+        if (this.#learnCompEl) this.#learnCompEl.textContent = edu.activeComponent;
+        if (this.#learnStatusEl) {
+            this.#learnStatusEl.textContent = reviewMode ? `Reviewing · ${playbackLabel}` : playbackLabel;
+            this.#learnStatusEl.className = `learn-state${reviewMode ? ' is-review' : /Learning|Running/i.test(playbackLabel) ? ' is-live' : ''}`;
+        }
+        if (this.#learnWhatEl) this.#learnWhatEl.textContent = edu.what;
+        if (this.#learnWhyEl) this.#learnWhyEl.textContent = edu.why;
+        if (this.#learnInEl) this.#learnInEl.textContent = edu.dataIn;
+        if (this.#learnOutEl) this.#learnOutEl.textContent = edu.dataOut;
+        if (this.#whatHappenedEl) this.#whatHappenedEl.textContent = edu.simple;
+    }
+
+    #animateDataPackets(packets, durationMs) {
+        this.#stopPackets();
+        if (!this.#packetsLayer || typeof requestAnimationFrame === 'undefined') return;
+
+        const items = [];
+        for (const p of packets) {
+            const pathEl = this.#wireEls.get(p.wireId);
+            if (!pathEl || typeof pathEl.getTotalLength !== 'function') continue;
+            let totalLen = 0;
+            try {
+                totalLen = pathEl.getTotalLength();
+            } catch {
+                continue;
+            }
+            if (!totalLen || !Number.isFinite(totalLen)) continue;
+
+            const g = document.createElementNS(SVG_NS, 'g');
+            const dot = document.createElementNS(SVG_NS, 'circle');
+            dot.setAttribute('class', 'dp-packet-dot');
+            dot.setAttribute('r', '5');
+
+            const textStr = String(p.label || '');
+            const boxW = Math.max(30, textStr.length * 7 + 12);
+            const rect = document.createElementNS(SVG_NS, 'rect');
+            rect.setAttribute('class', 'dp-packet-bg');
+            rect.setAttribute('x', String(-boxW / 2));
+            rect.setAttribute('y', '-23');
+            rect.setAttribute('width', String(boxW));
+            rect.setAttribute('height', '16');
+            rect.setAttribute('rx', '4');
+
+            const txt = document.createElementNS(SVG_NS, 'text');
+            txt.setAttribute('class', 'dp-packet-txt');
+            txt.setAttribute('x', '0');
+            txt.setAttribute('y', '-11.5');
+            txt.textContent = textStr;
+
+            g.append(dot, rect, txt);
+            this.#packetsLayer.appendChild(g);
+            items.push({ pathEl, totalLen, g });
+        }
+
+        if (items.length === 0) return;
+
+        const start = performance.now();
+        const step = (now) => {
+            const t = Math.min(1, (now - start) / durationMs);
+            const eased = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+            for (const item of items) {
+                try {
+                    const pt = item.pathEl.getPointAtLength(eased * item.totalLen);
+                    item.g.setAttribute('transform', `translate(${pt.x.toFixed(1)}, ${pt.y.toFixed(1)})`);
+                } catch {
+                    // ignore SVG detached state
+                }
+            }
+            if (t < 1) {
+                this.#packetRafId = requestAnimationFrame(step);
+            } else {
+                this.#packetRafId = null;
+            }
+        };
+        this.#packetRafId = requestAnimationFrame(step);
+    }
+
+    #stopPackets() {
+        if (this.#packetRafId !== null && typeof cancelAnimationFrame !== 'undefined') {
+            cancelAnimationFrame(this.#packetRafId);
+            this.#packetRafId = null;
+        }
+        if (this.#packetsLayer) {
+            this.#packetsLayer.innerHTML = '';
+        }
     }
 
     #updateMarker(el, isActive) {
@@ -579,18 +956,26 @@ export class DatapathView {
         }
     }
 
-    #setChip(id, text, tooltip = '') {
+    #setChip(id, text, tooltip = '', { active = false, dimmed = false } = {}) {
         const el = this.#chipEls.get(id);
         if (el) el.textContent = text;
         const grp = this.#chipGroupEls.get(id);
-        const titleEl = grp?.querySelector('title');
-        if (titleEl) titleEl.textContent = tooltip || text;
+        if (grp) {
+            grp.classList.toggle('is-active-chip', Boolean(active));
+            grp.classList.toggle('is-dimmed', Boolean(dimmed));
+            const titleEl = grp.querySelector('title');
+            if (titleEl) titleEl.textContent = tooltip || text;
+        }
     }
 
     #stopAnim() {
         if (this.#animTimerId !== null) {
             window.clearTimeout(this.#animTimerId);
             this.#animTimerId = null;
+        }
+        if (this.#subStepTimerId !== null) {
+            window.clearTimeout(this.#subStepTimerId);
+            this.#subStepTimerId = null;
         }
     }
 

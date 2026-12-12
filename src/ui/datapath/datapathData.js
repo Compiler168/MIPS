@@ -266,7 +266,7 @@ export function computeDatapathActivation(trace, maxStage = 6, { currentStageOnl
                 ? []
                 : [
                       'w-imem-rs',
-                      'w-imem-rt',
+                      ...(!isImmOrMem || sig.MemWrite === 1 ? ['w-imem-rt'] : []),
                       ...(writesReg ? ['w-ctrl-regdst', 'w-muxregdst-regfile'] : []),
                       ...(sig.RegDst === 1 ? ['w-imem-rd-mux1'] : sig.RegDst === 0 ? ['w-imem-rt-mux0'] : []),
                       ...(isImmOrMem || isBranch ? ['w-imem-imm'] : [])
@@ -361,4 +361,214 @@ export function computeDatapathActivation(trace, maxStage = 6, { currentStageOnl
     }
 
     return { activeComponents, activeWires, stageStates };
+}
+
+/**
+ * Returns sub-step phases (1 or 2) for a single stage so Learning Mode can slowly
+ * animate value packets (e.g., rs=10 before rt=5, or PC before instruction fetch).
+ * Reads ONLY the trace object.
+ */
+export function getStagePhases(trace, stageIndex, fmt = (v) => String(v), fmtAddr = (a) => String(a)) {
+    if (!trace) return [];
+
+    const sig = trace.controlSignals;
+    const isJump = Boolean(trace.jump?.isJump || sig.Jump === 1);
+    const isNop = trace.decoded.mnemonic === 'NOP';
+    const isRType = trace.decoded.format === 'R' && !isNop;
+    const isImmOrMem = sig.ALUSrc === 1;
+    const usesMemory = sig.MemRead === 1 || sig.MemWrite === 1;
+    const writesReg = sig.RegWrite === 1;
+    const isBranch = sig.Branch === 1;
+    const branchTaken = trace.branch.taken;
+
+    switch (stageIndex) {
+        case 0: // Fetch: 0 = Highlight PC -> 1 = Animate instruction fetch + PC+4
+            return [
+                {
+                    phase: 0,
+                    components: ['pc'],
+                    wires: ['w-pc-imem', 'w-pc-adder'],
+                    packets: [{ wireId: 'w-pc-imem', label: fmtAddr(trace.pc), kind: 'data' }]
+                },
+                {
+                    phase: 1,
+                    components: ['pc', 'pc_adder', 'imem'],
+                    wires: ['w-pc-imem', 'w-pc-adder', 'w-adder-pc4', 'w-imem-split'],
+                    packets: [
+                        { wireId: 'w-imem-split', label: trace.decoded.mnemonic, kind: 'data' },
+                        { wireId: 'w-adder-pc4', label: fmtAddr(trace.pcPlus4), kind: 'data' }
+                    ]
+                }
+            ];
+
+        case 1: // Decode
+            return [
+                {
+                    phase: 0,
+                    components: ['control'],
+                    wires: ['w-imem-split', 'w-imem-control'],
+                    packets: [{ wireId: 'w-imem-control', label: trace.decoded.mnemonic, kind: 'data' }]
+                }
+            ];
+
+        case 2: // Operand Fetch: 0 = First operand rs -> 1 = Second operand / Sign Extend
+            if (isJump || isNop) {
+                return [{ phase: 0, components: [], wires: [], packets: [] }];
+            }
+            if (isImmOrMem && sig.MemWrite !== 1) {
+                return [
+                    {
+                        phase: 0,
+                        components: ['regfile'],
+                        wires: ['w-imem-rs'],
+                        packets: [{ wireId: 'w-imem-rs', label: `${trace.registerRead.rsName}=${fmt(trace.registerRead.rsValue)}`, kind: 'data' }]
+                    },
+                    {
+                        phase: 1,
+                        components: ['regfile', 'sign_extend', ...(writesReg ? ['mux_regdst'] : [])],
+                        wires: [
+                            'w-imem-rs',
+                            'w-imem-imm',
+                            ...(writesReg ? ['w-ctrl-regdst', 'w-muxregdst-regfile'] : []),
+                            ...(sig.RegDst === 0 ? ['w-imem-rt-mux0'] : [])
+                        ],
+                        packets: [{ wireId: 'w-imem-imm', label: fmt(trace.signExtendedImmediate), kind: 'data' }]
+                    }
+                ];
+            }
+            return [
+                {
+                    phase: 0,
+                    components: ['regfile'],
+                    wires: ['w-imem-rs'],
+                    packets: [{ wireId: 'w-imem-rs', label: `${trace.registerRead.rsName}=${fmt(trace.registerRead.rsValue)}`, kind: 'data' }]
+                },
+                {
+                    phase: 1,
+                    components: [
+                        'regfile',
+                        ...(isImmOrMem || isBranch ? ['sign_extend'] : []),
+                        ...(writesReg ? ['mux_regdst'] : [])
+                    ],
+                    wires: [
+                        'w-imem-rs',
+                        'w-imem-rt',
+                        ...(writesReg ? ['w-ctrl-regdst', 'w-muxregdst-regfile'] : []),
+                        ...(sig.RegDst === 1 ? ['w-imem-rd-mux1'] : sig.RegDst === 0 ? ['w-imem-rt-mux0'] : []),
+                        ...(isImmOrMem || isBranch ? ['w-imem-imm'] : [])
+                    ],
+                    packets: [
+                        { wireId: 'w-imem-rs', label: fmt(trace.registerRead.rsValue), kind: 'data' },
+                        { wireId: 'w-imem-rt', label: fmt(trace.registerRead.rtValue), kind: 'data' }
+                    ]
+                }
+            ];
+
+        case 3: // Execute: 0 = Operands entering ALU -> 1 = ALU result computed
+            if (isJump || isNop) {
+                return [{ phase: 0, components: [], wires: [], packets: [] }];
+            }
+            return [
+                {
+                    phase: 0,
+                    components: ['alu_control', 'mux_alusrc', 'alu'],
+                    wires: [
+                        'w-reg-alu-a',
+                        'w-ctrl-alusrc',
+                        'w-ctrl-aluop',
+                        ...(isRType ? ['w-imem-funct-aluctrl'] : []),
+                        'w-aluctrl-alu',
+                        ...(sig.ALUSrc === 1 ? ['w-signext-alusrc1'] : ['w-reg-alusrc0']),
+                        'w-muxalusrc-alu-b'
+                    ],
+                    packets: [
+                        { wireId: 'w-reg-alu-a', label: fmt(trace.alu.inputA), kind: 'data' },
+                        { wireId: 'w-muxalusrc-alu-b', label: fmt(trace.alu.inputB), kind: 'data' }
+                    ]
+                },
+                {
+                    phase: 1,
+                    components: ['alu_control', 'mux_alusrc', 'alu'],
+                    wires: [
+                        'w-reg-alu-a',
+                        'w-ctrl-alusrc',
+                        'w-ctrl-aluop',
+                        ...(isRType ? ['w-imem-funct-aluctrl'] : []),
+                        'w-aluctrl-alu',
+                        ...(sig.ALUSrc === 1 ? ['w-signext-alusrc1'] : ['w-reg-alusrc0']),
+                        'w-muxalusrc-alu-b'
+                    ],
+                    packets: [
+                        { wireId: 'w-reg-alu-a', label: fmt(trace.alu.inputA), kind: 'data' },
+                        { wireId: 'w-muxalusrc-alu-b', label: fmt(trace.alu.inputB), kind: 'data' }
+                    ]
+                }
+            ];
+
+        case 4: // Memory
+            if (!usesMemory) {
+                return [{ phase: 0, components: [], wires: [], packets: [] }];
+            }
+            return [
+                {
+                    phase: 0,
+                    components: ['dmem'],
+                    wires: [
+                        'w-alu-dmem-addr',
+                        ...(sig.MemRead === 1 ? ['w-ctrl-memread'] : []),
+                        ...(sig.MemWrite === 1 ? ['w-ctrl-memwrite', 'w-reg-dmem-wdata'] : [])
+                    ],
+                    packets: sig.MemRead === 1
+                        ? [{ wireId: 'w-alu-dmem-addr', label: fmtAddr(trace.memory.address), kind: 'data' }]
+                        : [
+                              { wireId: 'w-alu-dmem-addr', label: fmtAddr(trace.memory.address), kind: 'data' },
+                              { wireId: 'w-reg-dmem-wdata', label: fmt(trace.memory.writeValue), kind: 'data' }
+                          ]
+                }
+            ];
+
+        case 5: // Write Back
+            if (!writesReg) {
+                return [{ phase: 0, components: [], wires: [], packets: [] }];
+            }
+            return [
+                {
+                    phase: 0,
+                    components: ['mux_memtoreg', 'regfile'],
+                    wires: [
+                        'w-ctrl-memtoreg',
+                        'w-ctrl-regwrite',
+                        ...(sig.MemtoReg === 1 ? ['w-dmem-memtoreg1'] : ['w-alu-memtoreg0']),
+                        'w-memtoreg-wb'
+                    ],
+                    packets: [
+                        { wireId: sig.MemtoReg === 1 ? 'w-dmem-memtoreg1' : 'w-alu-memtoreg0', label: fmt(trace.writeBack.value), kind: 'data' },
+                        { wireId: 'w-memtoreg-wb', label: `${trace.writeBack.registerName}=${fmt(trace.writeBack.value)}`, kind: 'data' }
+                    ]
+                }
+            ];
+
+        case 6: // PC Update
+        default:
+            return [
+                {
+                    phase: 0,
+                    components: [
+                        ...(isBranch ? ['shift_left_2', 'branch_adder', 'and_gate'] : []),
+                        'mux_pcsrc',
+                        'pc'
+                    ],
+                    wires: isJump
+                        ? ['w-imem-jump', 'w-pcsrc-pc']
+                        : [
+                              ...(isBranch
+                                  ? ['w-signext-sl2', 'w-sl2-branchadd', 'w-pc4-branchadd', 'w-ctrl-branch', 'w-alu-zero-and', 'w-and-pcsrc']
+                                  : []),
+                              branchTaken ? 'w-branchadd-pcsrc1' : 'w-pc4-pcsrc0',
+                              'w-pcsrc-pc'
+                          ],
+                    packets: [{ wireId: 'w-pcsrc-pc', label: fmtAddr(trace.nextPc), kind: 'data' }]
+                }
+            ];
+    }
 }

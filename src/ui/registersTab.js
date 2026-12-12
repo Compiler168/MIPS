@@ -47,6 +47,11 @@ export class RegistersTab {
             this.#latestRegisters = snapshot.registers;
             this.#render();
         });
+
+        bus.on('ui:highlight-register', ({ index }) => {
+            this.#changedSet = index !== null && index !== undefined ? new Set([index]) : new Set();
+            this.#render();
+        });
     }
 
     setFormat(mode) {

@@ -40,9 +40,13 @@ class AppController {
     #status = 'Ready';
     #hasProgram = false;
     #runTimerId = null;
-    #delayMs = 450;
+    #learningTimerId = null;
+    #stageMs = 5000;
     #numberFormat = 'dec';
     #animationEnabled = true;
+    #traceHistory = [];
+    #cursor = { instrIdx: -1, stage: 6 };
+    #pausedFrom = null;
 
     #topbar;
     #controls;
@@ -90,37 +94,48 @@ class AppController {
             }
         );
 
-        const speedSlider = document.getElementById('speed-slider');
-        if (typeof settings.speedSliderValue === 'number') {
-            speedSlider.value = String(settings.speedSliderValue);
+        const speedSelect = document.getElementById('speed-select');
+        if (speedSelect && typeof settings.stageSpeed === 'string') {
+            speedSelect.value = settings.stageSpeed;
         }
 
         this.#controls = new Controls(
             {
                 assembleBtn: document.getElementById('btn-assemble'),
-                runBtn: document.getElementById('btn-run'),
+                learnStartBtn: document.getElementById('btn-learn-start'),
                 pauseBtn: document.getElementById('btn-pause'),
+                resumeBtn: document.getElementById('btn-resume'),
+                prevStageBtn: document.getElementById('btn-prev-stage'),
+                nextStageBtn: document.getElementById('btn-step-stage'),
+                restartInstrBtn: document.getElementById('btn-restart-instr'),
+                runBtn: document.getElementById('btn-run'),
                 stepBtn: document.getElementById('btn-step'),
-                stepStageBtn: document.getElementById('btn-step-stage'),
                 resetBtn: document.getElementById('btn-reset'),
-                speedSlider
+                speedSelect
             },
             this.#bus,
             {
                 onAssemble: () => this.assembleAndLoad(),
-                onRun: () => this.run(),
+                onStartLearning: () => this.startLearning(),
                 onPause: () => this.pause(),
+                onResume: () => this.resume(),
+                onPrevStage: () => this.previousStage(),
+                onNextStage: () => this.nextStage(),
+                onRestartInstruction: () => this.restartInstruction(),
+                onRun: () => this.run(),
                 onStep: () => this.stepOnce(),
-                onStepStage: () => this.stepStage(),
                 onReset: () => this.reset(),
-                onSpeedChange: (delayMs, rawSlider) => {
-                    this.#delayMs = delayMs;
-                    this.#datapath.setDelayMs(delayMs);
-                    saveSettings({ speedSliderValue: rawSlider });
+                onSpeedChange: (stageMs, speedKey) => {
+                    this.#stageMs = stageMs;
+                    this.#datapath.setStageMs(stageMs);
+                    saveSettings({ stageSpeed: speedKey });
                 }
             }
         );
-        this.#delayMs = this.#controls.getDelayMs();
+        if (speedSelect && typeof settings.stageSpeed === 'string') {
+            this.#controls.setSpeedKey(settings.stageSpeed);
+        }
+        this.#stageMs = this.#controls.getStageMs();
 
         this.#editor = new Editor(
             {
@@ -145,12 +160,12 @@ class AppController {
                 zoomInBtn: document.getElementById('zoom-in-btn'),
                 zoomOutBtn: document.getElementById('zoom-out-btn'),
                 fitBtn: document.getElementById('zoom-fit-btn'),
+                whLabelEl: document.getElementById('learn-stage'),
                 whatHappenedEl: document.getElementById('what-happened-text')
             },
             this.#bus,
-            { initialAnimation: this.#animationEnabled, initialFormat: this.#numberFormat }
+            { initialAnimation: this.#animationEnabled, initialFormat: this.#numberFormat, stageMs: this.#stageMs }
         );
-        this.#datapath.setDelayMs(this.#delayMs);
 
         this.#registersTab = new RegistersTab(
             {
@@ -275,7 +290,7 @@ class AppController {
                     this.#closeModal();
                     return;
                 }
-                if (this.#status === 'Running') {
+                if (this.#status === 'Running' || this.#learningTimerId !== null) {
                     e.preventDefault();
                     this.pause();
                 }
@@ -296,7 +311,7 @@ class AppController {
 
             if (e.key === 'F11') {
                 e.preventDefault();
-                this.stepStage();
+                this.nextStage();
                 return;
             }
 
@@ -383,7 +398,8 @@ class AppController {
     }
 
     assembleAndLoad() {
-        this.#stopTimer();
+        this.#clearAllTimers();
+        this.#datapath.pauseVisualAnimations();
         this.#hideToast();
 
         const code = this.#editor.getCode();
@@ -391,6 +407,9 @@ class AppController {
 
         if (errors.length > 0) {
             this.#hasProgram = false;
+            this.#traceHistory = [];
+            this.#cursor = { instrIdx: -1, stage: 6 };
+            this.#pausedFrom = null;
             this.#bus.emit('assembler:error', { errors });
             this.#setStatus('Error');
             return false;
@@ -398,6 +417,9 @@ class AppController {
 
         if (instructions.length === 0) {
             this.#hasProgram = false;
+            this.#traceHistory = [];
+            this.#cursor = { instrIdx: -1, stage: 6 };
+            this.#pausedFrom = null;
             this.#bus.emit('assembler:error', {
                 errors: [{ line: 1, message: 'Add at least one MIPS instruction first.' }]
             });
@@ -407,19 +429,266 @@ class AppController {
 
         this.#cpu.loadProgram(instructions);
         this.#hasProgram = true;
+        this.#traceHistory = [];
+        this.#cursor = { instrIdx: -1, stage: 6 };
+        this.#pausedFrom = null;
         this.#bus.emit('program:loaded', { instructions, snapshot: this.#cpu.getSnapshot() });
         this.#setStatus('Ready');
         return true;
     }
 
-    stepOnce({ stageByStage = false } = {}) {
+    #executeCpuStep() {
+        const trace = this.#cpu.step();
+        const snapshot = this.#cpu.getSnapshot();
+        this.#traceHistory.push(trace);
+        this.#bus.emit('cpu:step', { trace, snapshot, stageByStage: true, manualControl: true });
+        return { trace, snapshot };
+    }
+
+    #isReviewingHistory() {
+        return this.#cursor.instrIdx >= 0 && this.#cursor.instrIdx < this.#traceHistory.length - 1;
+    }
+
+    #hasPendingStages() {
+        return this.#cursor.instrIdx >= 0 && (this.#cursor.stage < 6 || this.#isReviewingHistory());
+    }
+
+    #atProgramEnd() {
+        return (
+            this.#cpu.isHalted() &&
+            this.#traceHistory.length > 0 &&
+            this.#cursor.instrIdx === this.#traceHistory.length - 1 &&
+            this.#cursor.stage >= 6
+        );
+    }
+
+    #formatSpeedTag() {
+        const sec = (this.#stageMs / 1000).toFixed(this.#stageMs % 1000 === 0 ? 0 : 1);
+        return `Learning · ${sec}s/stage`;
+    }
+
+    /**
+     * Advances cursor by strictly 1 stage (moving through review history first if reviewing).
+     * Returns true if a stage is displayed; false if already at program end.
+     */
+    #advanceCursorOneStage() {
+        if (this.#cursor.instrIdx === -1) {
+            if (this.#cpu.isHalted()) return false;
+            this.#executeCpuStep();
+            this.#cursor = { instrIdx: 0, stage: 0 };
+            return true;
+        }
+
+        if (this.#cursor.stage < 6) {
+            this.#cursor.stage += 1;
+            return true;
+        }
+
+        if (this.#cursor.instrIdx < this.#traceHistory.length - 1) {
+            this.#cursor.instrIdx += 1;
+            this.#cursor.stage = 0;
+            return true;
+        }
+
+        if (!this.#cpu.isHalted()) {
+            this.#executeCpuStep();
+            this.#cursor = { instrIdx: this.#traceHistory.length - 1, stage: 0 };
+            return true;
+        }
+
+        return false;
+    }
+
+    startLearning() {
+        if (!this.#hasProgram || this.#status === 'Error' || this.#learningTimerId !== null || this.#runTimerId !== null) {
+            return;
+        }
+        if (this.#atProgramEnd()) {
+            return;
+        }
+
+        this.#hideToast();
+        this.#pausedFrom = null;
+
+        if (this.#cursor.instrIdx === -1) {
+            try {
+                this.#advanceCursorOneStage();
+            } catch (err) {
+                this.#clearAllTimers();
+                this.#showToast(err.message);
+                this.#setStatus('Error');
+                return;
+            }
+        } else if (this.#cursor.stage >= 6 && !this.#atProgramEnd()) {
+            try {
+                this.#advanceCursorOneStage();
+            } catch (err) {
+                this.#clearAllTimers();
+                this.#showToast(err.message);
+                this.#setStatus('Error');
+                return;
+            }
+        }
+
+        this.#runLearningLoop();
+    }
+
+    #runLearningLoop() {
+        const trace = this.#traceHistory[this.#cursor.instrIdx];
+        if (!trace) return;
+
+        const reviewing = this.#isReviewingHistory();
+        this.#datapath.renderStageView(trace, this.#cursor.stage, {
+            animateSubSteps: true,
+            playbackLabel: this.#formatSpeedTag(),
+            reviewMode: reviewing,
+            lockStages: !reviewing
+        });
+
+        // If we reached Stage 7 (PC Update) of the last instruction, finish cleanly after displaying Stage 7
+        const scheduleNext = () => {
+            this.#learningTimerId = null;
+            if (this.#atProgramEnd()) {
+                this.#pausedFrom = null;
+                this.#setStatus('Halted');
+                this.#datapath.renderStageView(trace, 6, {
+                    animateSubSteps: false,
+                    playbackLabel: 'Completed',
+                    reviewMode: false,
+                    lockStages: false
+                });
+                return;
+            }
+
+            try {
+                const moved = this.#advanceCursorOneStage();
+                if (moved) {
+                    this.#runLearningLoop();
+                } else {
+                    this.#pausedFrom = null;
+                    this.#setStatus('Halted');
+                }
+            } catch (err) {
+                this.#clearAllTimers();
+                this.#showToast(err.message);
+                this.#setStatus('Error');
+            }
+        };
+
+        this.#learningTimerId = window.setTimeout(scheduleNext, this.#stageMs);
+        this.#setStatus('Running');
+    }
+
+    nextStage() {
         if (!this.#hasProgram || this.#status === 'Error') {
             return false;
         }
+        this.#clearAllTimers();
+        if (this.#atProgramEnd()) {
+            return false;
+        }
 
-        if (stageByStage && this.#runTimerId === null && this.#datapath.advanceStageIfPending()) {
-            const pending = this.#datapath.hasPendingStages();
-            this.#setStatus(this.#cpu.isHalted() && !pending ? 'Halted' : 'Paused');
+        try {
+            const moved = this.#advanceCursorOneStage();
+            if (!moved) {
+                this.#setStatus('Halted');
+                return false;
+            }
+        } catch (err) {
+            this.#clearAllTimers();
+            this.#showToast(err.message);
+            this.#setStatus('Error');
+            return false;
+        }
+
+        const trace = this.#traceHistory[this.#cursor.instrIdx];
+        const reviewing = this.#isReviewingHistory();
+        const doneNow = this.#atProgramEnd();
+        this.#pausedFrom = doneNow ? null : 'learning';
+
+        this.#datapath.renderStageView(trace, this.#cursor.stage, {
+            animateSubSteps: true,
+            playbackLabel: doneNow ? 'Completed' : 'Paused',
+            reviewMode: reviewing,
+            lockStages: !doneNow && !reviewing
+        });
+        this.#setStatus(doneNow ? 'Halted' : 'Paused');
+        return true;
+    }
+
+    /**
+     * Alias preserved for F11 / tests.
+     */
+    stepStage() {
+        return this.nextStage();
+    }
+
+    previousStage() {
+        if (!this.#hasProgram || this.#status === 'Error' || this.#cursor.instrIdx < 0) {
+            return false;
+        }
+        if (this.#cursor.instrIdx === 0 && this.#cursor.stage === 0) {
+            return false;
+        }
+
+        this.#clearAllTimers();
+        this.#datapath.pauseVisualAnimations();
+
+        if (this.#cursor.stage > 0) {
+            this.#cursor.stage -= 1;
+        } else if (this.#cursor.instrIdx > 0) {
+            this.#cursor.instrIdx -= 1;
+            this.#cursor.stage = 6;
+        }
+
+        this.#pausedFrom = 'learning';
+        const trace = this.#traceHistory[this.#cursor.instrIdx];
+        const reviewing = this.#isReviewingHistory();
+        this.#datapath.renderStageView(trace, this.#cursor.stage, {
+            animateSubSteps: false,
+            playbackLabel: 'Paused',
+            reviewMode: reviewing || this.#cursor.stage < 6,
+            lockStages: !reviewing
+        });
+        this.#setStatus('Paused');
+        return true;
+    }
+
+    restartInstruction() {
+        if (!this.#hasProgram || this.#status === 'Error' || this.#cursor.instrIdx < 0) {
+            return false;
+        }
+        this.#clearAllTimers();
+        this.#datapath.pauseVisualAnimations();
+        this.#cursor.stage = 0;
+        this.#pausedFrom = 'learning';
+
+        const trace = this.#traceHistory[this.#cursor.instrIdx];
+        const reviewing = this.#isReviewingHistory();
+        this.#datapath.renderStageView(trace, 0, {
+            animateSubSteps: true,
+            playbackLabel: 'Paused',
+            reviewMode: reviewing,
+            lockStages: !reviewing
+        });
+        this.#setStatus('Paused');
+        return true;
+    }
+
+    stepOnce({ fromRun = false } = {}) {
+        if (!this.#hasProgram || this.#status === 'Error') {
+            return false;
+        }
+        if (!fromRun) {
+            this.#clearAllTimers();
+        }
+
+        if (this.#hasPendingStages()) {
+            this.#cursor = { instrIdx: this.#traceHistory.length - 1, stage: 6 };
+            const trace = this.#traceHistory[this.#cursor.instrIdx];
+            this.#pausedFrom = null;
+            this.#datapath.renderCompletedView(trace, { animateQuick: false });
+            this.#setStatus(this.#cpu.isHalted() ? 'Halted' : fromRun ? 'Running' : 'Paused');
             return true;
         }
 
@@ -428,53 +697,61 @@ class AppController {
         }
 
         try {
-            const trace = this.#cpu.step();
-            const snapshot = this.#cpu.getSnapshot();
-            this.#bus.emit('cpu:step', { trace, snapshot, stageByStage });
+            const { trace } = this.#executeCpuStep();
+            this.#cursor = { instrIdx: this.#traceHistory.length - 1, stage: 6 };
+            this.#pausedFrom = null;
+            this.#datapath.renderCompletedView(trace, { animateQuick: !fromRun });
 
-            const pending = this.#datapath.hasPendingStages();
-            if (trace.haltedAfter && !pending) {
-                this.#stopTimer();
+            if (trace.haltedAfter) {
+                this.#clearAllTimers();
                 this.#setStatus('Halted');
-            } else if (this.#runTimerId === null) {
+            } else if (!fromRun) {
                 this.#setStatus('Paused');
             } else {
                 this.#setStatus('Running');
             }
             return true;
         } catch (err) {
-            this.#stopTimer();
+            this.#clearAllTimers();
             this.#showToast(err.message);
             this.#setStatus('Error');
             return false;
         }
     }
 
-    stepStage() {
-        if (this.#runTimerId !== null) return false;
-        return this.stepOnce({ stageByStage: true });
-    }
-
     run() {
-        if (!this.#hasProgram || this.#cpu.isHalted() || this.#status === 'Error' || this.#runTimerId !== null) {
+        if (!this.#hasProgram || this.#status === 'Error' || this.#runTimerId !== null || this.#learningTimerId !== null) {
+            return;
+        }
+
+        if (this.#hasPendingStages()) {
+            this.#cursor = { instrIdx: this.#traceHistory.length - 1, stage: 6 };
+            this.#datapath.renderCompletedView(this.#traceHistory[this.#cursor.instrIdx], { animateQuick: false });
+        }
+        if (this.#cpu.isHalted()) {
+            this.#pausedFrom = null;
+            this.#setStatus('Halted');
             return;
         }
 
         this.#hideToast();
+        this.#pausedFrom = null;
         this.#setStatus('Running');
 
+        const runInterval = Math.max(90, Math.min(800, Math.round(this.#stageMs * 0.2)));
         const tick = () => {
             if (this.#status !== 'Running') return;
             if (this.#cpu.getSnapshot().cycleCount >= MAX_RUN_CYCLES) {
-                this.#stopTimer();
+                this.#clearAllTimers();
                 this.#showToast(`Infinite loop stopped after ${MAX_RUN_CYCLES} steps.`);
                 this.#bus.emit('cpu:run-stopped', { stoppedByLimit: true });
+                this.#pausedFrom = 'run';
                 this.#setStatus('Paused');
                 return;
             }
-            const ok = this.stepOnce({ stageByStage: false });
+            const ok = this.stepOnce({ fromRun: true });
             if (ok && this.#status === 'Running' && !this.#cpu.isHalted()) {
-                this.#runTimerId = window.setTimeout(tick, this.#delayMs);
+                this.#runTimerId = window.setTimeout(tick, runInterval);
             }
         };
 
@@ -482,35 +759,90 @@ class AppController {
     }
 
     pause() {
-        this.#stopTimer();
-        if (this.#status === 'Running') {
-            this.#setStatus(this.#cpu.isHalted() ? 'Halted' : 'Paused');
+        const wasLearning = this.#learningTimerId !== null;
+        const wasRun = this.#runTimerId !== null;
+        this.#clearAllTimers();
+        this.#datapath.pauseVisualAnimations();
+        if (wasLearning) {
+            this.#pausedFrom = 'learning';
+        } else if (wasRun) {
+            this.#pausedFrom = 'run';
+        }
+        if (wasLearning || wasRun || this.#status === 'Running') {
+            this.#setStatus(this.#atProgramEnd() ? 'Halted' : 'Paused');
+        }
+    }
+
+    resume() {
+        if (!this.#hasProgram || this.#status === 'Error' || this.#learningTimerId !== null || this.#runTimerId !== null) {
+            return;
+        }
+        if (this.#pausedFrom === 'run') {
+            this.run();
+            return;
+        }
+        if (this.#atProgramEnd()) {
+            this.#setStatus('Halted');
+            return;
+        }
+        this.#pausedFrom = null;
+        this.#hideToast();
+        try {
+            if (this.#advanceCursorOneStage()) {
+                this.#runLearningLoop();
+            } else {
+                this.#setStatus('Halted');
+            }
+        } catch (err) {
+            this.#clearAllTimers();
+            this.#showToast(err.message);
+            this.#setStatus('Error');
         }
     }
 
     reset() {
-        this.#stopTimer();
+        this.#clearAllTimers();
+        this.#datapath.pauseVisualAnimations();
         this.#hideToast();
         if (!this.#hasProgram) return;
+        this.#traceHistory = [];
+        this.#cursor = { instrIdx: -1, stage: 6 };
+        this.#pausedFrom = null;
         this.#cpu.reset();
         this.#bus.emit('cpu:reset', { snapshot: this.#cpu.getSnapshot() });
         this.#setStatus('Ready');
     }
 
-    #stopTimer() {
+    #clearAllTimers() {
         if (this.#runTimerId !== null) {
             window.clearTimeout(this.#runTimerId);
             this.#runTimerId = null;
+        }
+        if (this.#learningTimerId !== null) {
+            window.clearTimeout(this.#learningTimerId);
+            this.#learningTimerId = null;
         }
     }
 
     #setStatus(status) {
         this.#status = status;
         const snapshot = this.#cpu.getSnapshot();
+        const isAutoActive = this.#learningTimerId !== null || this.#runTimerId !== null;
+        const canPrevStage = this.#cursor.instrIdx > 0 || (this.#cursor.instrIdx === 0 && this.#cursor.stage > 0);
+        const canRestartInstr = this.#cursor.instrIdx >= 0;
+        const isReviewing = this.#isReviewingHistory();
+        const canResume = !isAutoActive && this.#pausedFrom !== null && !this.#atProgramEnd();
+
         this.#bus.emit('cpu:status', {
             status,
             hasProgram: this.#hasProgram,
-            hasPendingStages: this.#datapath.hasPendingStages(),
+            hasPendingStages: this.#hasPendingStages(),
+            canPrevStage,
+            canRestartInstr,
+            canResume,
+            isReviewing,
+            isAutoActive,
+            cpuHalted: this.#cpu.isHalted(),
             cycleCount: snapshot.cycleCount
         });
     }

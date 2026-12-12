@@ -74,33 +74,53 @@
                 <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
                 <span>Assemble</span>
             </button>
-            <button id="btn-run" class="btn" type="button" title="Run program continuously (F5)" aria-label="Run">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
-                <span>Run</span>
+            <button id="btn-learn-start" class="btn btn-primary" type="button" title="Start auto-pausing Learning Mode (Very Slow default)" aria-label="Start Learning">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="10 8 16 12 10 16 10 8"/></svg>
+                <span>Start Learning</span>
             </button>
-            <button id="btn-pause" class="btn" type="button" title="Pause execution (Esc)" aria-label="Pause" disabled>
+            <button id="btn-pause" class="btn" type="button" title="Pause execution immediately (Esc)" aria-label="Pause" disabled>
                 <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
                 <span>Pause</span>
             </button>
-            <button id="btn-step" class="btn btn-primary" type="button" title="Execute one full instruction (F10)" aria-label="Step">
+            <button id="btn-resume" class="btn" type="button" title="Resume paused Learning Mode or Run" aria-label="Resume" disabled>
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+                <span>Resume</span>
+            </button>
+            <button id="btn-prev-stage" class="btn" type="button" title="Review previous stage without altering CPU state" aria-label="Previous Stage" disabled>
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>
+                <span>Prev Stage</span>
+            </button>
+            <button id="btn-step-stage" class="btn" type="button" title="Advance one stage manually (F11)" aria-label="Next Stage">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>
+                <span>Next Stage</span>
+            </button>
+            <button id="btn-restart-instr" class="btn" type="button" title="Restart current instruction from Stage 1 (Fetch)" aria-label="Restart Instruction" disabled>
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/></svg>
+                <span>Restart Instr</span>
+            </button>
+            <button id="btn-step" class="btn" type="button" title="Execute one full instruction (F10)" aria-label="Step">
                 <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="5 4 15 12 5 20 5 4"/><line x1="19" y1="5" x2="19" y2="19"/></svg>
                 <span>Step</span>
             </button>
-            <button id="btn-step-stage" class="btn" type="button" title="Advance one logical stage (F11)" aria-label="Step Stage">
-                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="12 7 12 12 15 14"/></svg>
-                <span>Step Stage</span>
+            <button id="btn-run" class="btn" type="button" title="Run instructions continuously (F5)" aria-label="Run">
+                <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="5 5 13 12 5 19 5 5"/><polygon points="13 5 21 12 13 19 13 5"/></svg>
+                <span>Run</span>
             </button>
-            <button id="btn-reset" class="btn" type="button" title="Reset PC, registers, and memory (Ctrl+R)" aria-label="Reset">
+            <button id="btn-reset" class="btn" type="button" title="Reset program, PC, registers, and memory (Ctrl+R)" aria-label="Reset Program">
                 <svg class="icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
                 <span>Reset</span>
             </button>
         </div>
 
-        <div class="speed-group" title="Adjust animation and run speed">
-            <span class="speed-text">Slow</span>
-            <input id="speed-slider" type="range" min="80" max="1400" step="60" value="980" aria-label="Execution speed">
-            <span class="speed-text">Fast</span>
-        </div>
+        <label class="speed-group" for="speed-select" title="Choose time per stage in Learning Mode">
+            <span class="speed-text">Speed</span>
+            <select id="speed-select" class="speed-select" aria-label="Execution speed per stage">
+                <option value="very-slow" selected>Very Slow (5s/stage)</option>
+                <option value="slow">Slow (3s/stage)</option>
+                <option value="normal">Normal (1.5s/stage)</option>
+                <option value="fast">Fast (0.5s/stage)</option>
+            </select>
+        </label>
     </section>
 
     <div id="runtime-toast" class="runtime-toast" role="alert" hidden></div>
@@ -158,9 +178,19 @@
                 </div>
             </div>
 
-            <div class="what-happened" aria-live="polite">
-                <span class="wh-label">What happened</span>
-                <p id="what-happened-text" class="wh-text">Ready. Press Assemble, then Step or Run.</p>
+            <div id="learn-panel" class="learn-panel" aria-live="polite">
+                <div class="learn-top">
+                    <span id="learn-stage" class="wh-label">Ready</span>
+                    <span id="learn-comp" class="learn-comp mono">Component: —</span>
+                    <span id="learn-status" class="learn-state">Paused</span>
+                </div>
+                <div class="learn-grid">
+                    <div class="learn-cell"><span class="learn-k">What:</span> <span id="learn-what">Waiting to start execution.</span></div>
+                    <div class="learn-cell"><span class="learn-k">Why:</span> <span id="learn-why">Assemble code, then use Start Learning or Next Stage.</span></div>
+                    <div class="learn-cell"><span class="learn-k">Data In:</span> <span id="learn-in" class="mono">—</span></div>
+                    <div class="learn-cell"><span class="learn-k">Data Out:</span> <span id="learn-out" class="mono">—</span></div>
+                </div>
+                <p id="what-happened-text" class="learn-simple">Ready. Press Start Learning (5s/stage) or Next Stage to watch step by step.</p>
             </div>
         </section>
 

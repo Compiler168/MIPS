@@ -8,7 +8,7 @@ const PROGRAMS_KEY = 'mips_sim_programs_v1';
 const TOUR_KEY = 'mips_sim_tour_seen_v1';
 
 const DEFAULT_SETTINGS = Object.freeze({
-    speedSliderValue: 1100,
+    stageSpeed: 'very-slow',
     registerFormat: 'dec',
     animationEnabled: true
 });
